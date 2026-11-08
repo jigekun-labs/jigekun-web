@@ -4,6 +4,7 @@ import {
   FIELD_KO,
   ISSUE_KO,
   STATUS_KO,
+  type ChatRoom,
   type JobTimeline,
   type TimelineEvent,
 } from "@/lib/job-timeline";
@@ -59,6 +60,81 @@ function Events({ events }: { events: TimelineEvent[] }) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Who sent a chat message, as CS reads it. The pro is a worker with isPro. */
+function senderRole(
+  senderType: string,
+  senderId: string,
+  t: JobTimeline
+): { label: string; style: string } {
+  if (senderType === "system") return { label: "시스템", style: BY_STYLE.system };
+  if (senderType === "employer" || senderId === t.companyId) {
+    return { label: "요청자", style: BY_STYLE.employer };
+  }
+  if (t.workers.some((w) => w.workerId === senderId && w.isPro)) {
+    return { label: "담당 프로", style: "bg-gray-900 text-white" };
+  }
+  return { label: "작업자", style: BY_STYLE.worker };
+}
+
+function Chat({ title, room, t }: { title: string; room: ChatRoom; t: JobTimeline }) {
+  return (
+    <section className="mt-3 rounded-lg border border-gray-200 bg-white px-5 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
+        <span className="text-xs text-gray-500">메시지 {room.messages.length}개</span>
+        <span className="ml-auto text-xs text-gray-500">
+          {room.isActive
+            ? "진행 중"
+            : room.retainedForDispute
+              ? `분쟁 처리용으로 보관 중 · ${kst(room.deleteAfter)} 삭제 예정`
+              : `종료 · ${kst(room.deleteAfter)} 삭제 예정`}
+        </span>
+      </div>
+      {room.messages.length === 0 ? (
+        <p className="mt-2 text-sm text-gray-400">메시지가 없어요.</p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {room.messages.map((m) => {
+            const role = senderRole(m.senderType, m.senderId, t);
+            const system = m.senderType === "system";
+            return (
+              <li key={m.id} className="flex gap-3 text-sm">
+                <span className="w-36 shrink-0 pt-0.5 text-xs tabular-nums text-gray-500">{kst(m.at)}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`rounded px-1.5 py-0.5 text-xs ${role.style}`}>{role.label}</span>
+                    {!system && <span className="text-xs font-medium text-gray-700">{m.senderName}</span>}
+                  </div>
+                  {m.text && (
+                    <p className={`mt-1 whitespace-pre-wrap break-words ${system ? "text-xs text-gray-500" : "text-gray-900"}`}>
+                      {m.text}
+                    </p>
+                  )}
+                  {m.images.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {m.images.map((img, i) => (
+                        <a key={i} href={img.url} target="_blank" rel="noopener noreferrer">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- remote Storage URLs, shown as-is */}
+                          <img
+                            src={img.url}
+                            alt="채팅 사진"
+                            loading="lazy"
+                            className="h-28 w-auto rounded-md border border-gray-200 object-cover"
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -155,6 +231,19 @@ export default function TimelineView({
             </div>
           </section>
         ))}
+
+        <h2 className="mt-8 text-sm font-semibold text-gray-900">채팅</h2>
+        <p className="mt-1 text-xs text-gray-500">
+          분쟁 확인에 필요한 경우에만 열람해 주세요. 채팅은 작업 완료 24시간 후 삭제되고,
+          정산 보류나 이슈가 있는 작업은 작업 완료 후 30일까지 보관돼요.
+        </p>
+        {!t.chats.group && !t.chats.pro && (
+          <p className="mt-3 text-sm text-gray-500">
+            채팅방이 열리지 않았거나, 이미 삭제된 작업이에요.
+          </p>
+        )}
+        {t.chats.group && <Chat title="단체 채팅" room={t.chats.group} t={t} />}
+        {t.chats.pro && <Chat title="담당 프로 1:1" room={t.chats.pro} t={t} />}
 
         <p className="mt-6 text-xs text-gray-400">
           상태 기록은 앱 서버가 남겨요(배포 이후부터). 작업자·요청자·시스템 중 누가

@@ -76,6 +76,31 @@ export type TimelineWorker = {
   hold: { id: string; status: string; amount: number } | null;
 };
 
+export type ChatMessage = {
+  id: string;
+  at: string | null;
+  senderId: string;
+  senderName: string;
+  /** "employer" | "employee" | "system" (the app's own values). */
+  senderType: string;
+  text: string;
+  images: { url: string; width: number | null; height: number | null }[];
+};
+
+/**
+ * One of the job's chat rooms (groupChats/{jobId}, and {jobId}_pro for the
+ * requester ↔ 담당 프로 room). The app deletes them 24h after the job ends,
+ * unless the job has a payout hold or issue — then they're kept until 30 days
+ * after completion (functions/src/chat/chatRetention.ts).
+ */
+export type ChatRoom = {
+  id: string;
+  isActive: boolean;
+  deleteAfter: string | null;
+  retainedForDispute: boolean;
+  messages: ChatMessage[];
+};
+
 export type JobTimeline = {
   jobId: string;
   requestNo: string | null;
@@ -91,7 +116,52 @@ export type JobTimeline = {
   completedBy: string | null;
   jobEvents: TimelineEvent[];
   workers: TimelineWorker[];
+  /** null when the room never existed or has been deleted. */
+  chats: { group: ChatRoom | null; pro: ChatRoom | null };
 };
+
+/** Enough for any real job; a runaway room can't stall the page. */
+const CHAT_MESSAGE_LIMIT = 1000;
+
+async function fetchChatRoom(id: string): Promise<ChatRoom | null> {
+  const ref = adminDb().collection("groupChats").doc(id);
+  const [room, messages] = await Promise.all([
+    ref.get(),
+    ref.collection("messages").orderBy("timestamp").limit(CHAT_MESSAGE_LIMIT).get(),
+  ]);
+  if (!room.exists) return null;
+  return {
+    id,
+    isActive: room.get("isActive") === true,
+    deleteAfter: iso(room.get("chatDeleteAfter")),
+    retainedForDispute: room.get("retainedForDispute") === true,
+    messages: messages.docs.map((m) => {
+      const d = m.data();
+      // Photo messages carry `images`; ones sent before multi-photo support
+      // only `imageUrl`.
+      const images = Array.isArray(d.images)
+        ? d.images
+        : typeof d.imageUrl === "string"
+          ? [{ url: d.imageUrl, width: d.imageWidth, height: d.imageHeight }]
+          : [];
+      return {
+        id: m.id,
+        at: iso(d.timestamp),
+        senderId: String(d.senderId ?? ""),
+        senderName: String(d.senderName ?? ""),
+        senderType: String(d.senderType ?? "employee"),
+        text: typeof d.text === "string" ? d.text : "",
+        images: images
+          .filter((i: Record<string, unknown>) => typeof i?.url === "string")
+          .map((i: Record<string, unknown>) => ({
+            url: String(i.url),
+            width: typeof i.width === "number" ? i.width : null,
+            height: typeof i.height === "number" ? i.height : null,
+          })),
+      };
+    }),
+  };
+}
 
 function iso(v: unknown): string | null {
   return v instanceof Timestamp ? v.toDate().toISOString() : null;
@@ -110,12 +180,14 @@ export async function fetchJobTimeline(jobId: string): Promise<JobTimeline | nul
   if (!jobSnap.exists) return null;
   const job = jobSnap.data()!;
 
-  const [offers, events, issues, holds, company] = await Promise.all([
+  const [offers, events, issues, holds, company, groupChat, proChat] = await Promise.all([
     db.collection("jobOffers").where("jobListingId", "==", jobId).get(),
     db.collection("statusEvents").where("jobId", "==", jobId).get(),
     db.collection("jobIssues").where("jobId", "==", jobId).get(),
     db.collection("payoutHolds").where("jobId", "==", jobId).get(),
     db.collection("users").doc(String(job.companyId ?? "_")).get(),
+    fetchChatRoom(jobId),
+    fetchChatRoom(`${jobId}_pro`),
   ]);
 
   const toEvent = (d: FirebaseFirestore.DocumentData): TimelineEvent => ({
@@ -197,5 +269,6 @@ export async function fetchJobTimeline(jobId: string): Promise<JobTimeline | nul
       .map((x) => x.e)
       .sort(byTime),
     workers,
+    chats: { group: groupChat, pro: proChat },
   };
 }
