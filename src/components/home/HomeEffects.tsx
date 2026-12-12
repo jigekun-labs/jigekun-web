@@ -434,10 +434,43 @@ function features(): Cleanup {
   return () => cleanups.forEach((off) => off());
 }
 
+/**
+ * In-page section links (header 요청자/작업자/앱 다운로드, hero role buttons):
+ * land on the section directly instead of smooth-scrolling past everything in
+ * between, then fade the page in so the cut doesn't feel abrupt.
+ */
+function jumpLinks(): Cleanup {
+  const main = document.querySelector("main");
+
+  const onClick = (e: MouseEvent) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
+      return;
+    const a = (e.target as Element).closest?.<HTMLAnchorElement>("a[href*='#']");
+    if (!a || a.origin !== location.origin || a.pathname !== location.pathname) return;
+    const id = decodeURIComponent(a.hash.slice(1));
+    if (!id || id === "top") return; // brand link: smooth scroll back up is fine
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    e.preventDefault();
+    const top = el.getBoundingClientRect().top + scrollY;
+    // `behavior: "instant"` overrides the html-level scroll-behavior:smooth.
+    scrollTo({ top, behavior: "instant" });
+    history.pushState(null, "", `#${id}`);
+
+    if (main && !reducedMotion()) {
+      main.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: "ease-out" });
+    }
+  };
+
+  document.addEventListener("click", onClick);
+  return () => document.removeEventListener("click", onClick);
+}
+
 /** Wires up the home page's scroll-driven motion. Renders nothing. */
 export default function HomeEffects() {
   useEffect(() => {
-    const cleanups = [reveal(), rphones(), intro(), rail(), features()];
+    const cleanups = [reveal(), rphones(), intro(), rail(), features(), jumpLinks()];
     return () => cleanups.forEach((off) => off());
   }, []);
 
